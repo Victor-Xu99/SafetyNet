@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from src.data.generator import generate_dataset
 from src.engine.lift import compute_lift_curve, lift_multiple, random_baseline
-from src.engine.model_cache import load_cached, save_cached
+from src.engine.model_cache import load_cached, save_cached, training_fingerprint
 from src.data.hospital_extract import HOSPITAL_SOURCE
 from src import honesty
 from src.data.mimic import load_mimic_cases, mimic_available
@@ -127,23 +127,23 @@ def load_bundle(source: str) -> Tuple[Tuple[PatientCase, ...], StructuredDataWat
 def trained_model(source: str, model_type: str) -> HarmScoringModel:
     # Hospital extracts have no training labels. Rank them with a model fit on
     # the synthetic cohort, then apply it only to discharged stays.
-    train_source = honesty.train_source_id(source)
-    cached = load_cached(train_source, model_type)
-    if cached is not None:
-        return cached
-
     if source == SOURCE_HOSPITAL:
-        train_cases, _, _ = load_bundle(SOURCE_SYNTHETIC)
-        watcher = StructuredDataWatcher(anchor="admission")
-        model = HarmScoringModel([watcher], model_type=model_type, threshold=0.4)
-        model.train(list(train_cases))
+        cases, _, _ = load_bundle(SOURCE_SYNTHETIC)
+        extractors = [StructuredDataWatcher(anchor="admission")]
     else:
         cases, watcher, reader = load_bundle(source)
         extractors = [watcher] if reader is None else [watcher, reader]
-        model = HarmScoringModel(list(extractors), model_type=model_type, threshold=0.4)
-        model.train(list(cases))
+    model = HarmScoringModel(extractors, model_type=model_type, threshold=0.4)
 
-    save_cached(train_source, model_type, model)
+    # Cached under the scored source, not the training one: hospital and synthetic
+    # share a cohort but not a feature set.
+    fingerprint = training_fingerprint(model, cases)
+    cached = load_cached(source, model_type, fingerprint)
+    if cached is not None:
+        return cached
+
+    model.train(list(cases))
+    save_cached(source, model_type, model, fingerprint)
     return model
 
 

@@ -128,8 +128,10 @@ def test_mixed_10_ranks_only_the_five_discharges():
     }
     assert any(event.value == "Naloxone" for event in stored["9001"].events)
     assert dates["in_house"] == 2
-    assert dates["discharged"] == 13
-    assert set(dates["ready_to_rank"]) == {"9020", "9021", "9022"}
+    assert dates["discharged"] == 28
+    # Everything discharged in this extract that the two earlier imports did not rank.
+    newly_discharged = {"9020", "9021", "9022"} | {str(n) for n in range(9030, 9045)}
+    assert set(dates["ready_to_rank"]) == newly_discharged
     from src.service import waiting_days
     from datetime import datetime, timezone
 

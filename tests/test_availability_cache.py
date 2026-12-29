@@ -87,7 +87,7 @@ class TestDiagnosis:
         exc = pyodbc.Error("28000", "[28000] Login failed for user 'x'. (18456)")
         message = sql_store._diagnose("HOST", "SafetyNet", exc)
         assert "could not open database SafetyNet" in message
-        assert "build_safetynet_db" in message
+        assert "init_core_db" in message
         assert "cannot reach" not in message
 
     def test_unrecognized_sqlstate_still_names_both_ends(self):
