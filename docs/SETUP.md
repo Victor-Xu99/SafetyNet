@@ -125,7 +125,12 @@ python -m pytest tests -q
 ```
 
 Tests that require the MIMIC files or SQL Server skip cleanly when those are
-missing, so a clean checkout with no dataset still passes.
+missing.
+
+Some SQL tests delete rows, so the suite never uses `SAFETYNET_SQL_DATABASE`. It
+creates and uses a second database on the same server, named after yours with
+`_test` added (`SafetyNetQA_test`). Set `SAFETYNET_TEST_SQL_DATABASE` to choose
+another name; it must end in `_test` or the suite refuses to start.
 
 ## 6. React review dashboard
 
