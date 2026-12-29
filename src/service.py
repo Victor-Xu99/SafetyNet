@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from src.data.generator import generate_dataset
 from src.engine.lift import compute_lift_curve, lift_multiple, random_baseline
 from src.engine.model_cache import load_cached, save_cached, training_fingerprint
-from src.data.hospital_extract import HOSPITAL_SOURCE
+from src.data.hospital_extract import HOSPITAL_SOURCE, read_hospital_cases
 from src import honesty
 from src.data.mimic import load_mimic_cases, mimic_available
 from src.data.prevalence import OIG_PREVENTABLE_HARM_RATE, downsample_to_prevalence
@@ -117,7 +117,7 @@ def load_bundle(source: str) -> Tuple[Tuple[PatientCase, ...], StructuredDataWat
         reader = ClinicalNoteReader() if has_notes else None
         return cases, StructuredDataWatcher(), reader
     if source == SOURCE_HOSPITAL:
-        cases = tuple(case for case in read_cases(SOURCE_HOSPITAL) if case.discharged_at)
+        cases = tuple(case for case in read_hospital_cases() if case.discharged_at)
         return cases, StructuredDataWatcher(anchor="admission"), None
     cases = tuple(generate_dataset(num_cases=400, harm_ratio=0.15, hard_negative_ratio=0.35, seed=7))
     return cases, StructuredDataWatcher(), ClinicalNoteReader()

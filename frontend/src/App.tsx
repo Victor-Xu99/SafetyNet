@@ -119,6 +119,7 @@ export default function App() {
   const [importing, setImporting] = useState(false);
   const [importNote, setImportNote] = useState("");
   const [mappingNote, setMappingNote] = useState("");
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
   const [tab, setTab] = useState<MainTab>("queue");
   const [story, setStory] = useState<HonestyStory | null>(null);
 
@@ -164,6 +165,7 @@ export default function App() {
     setError("");
     setImportNote("");
     setMappingNote("");
+    setImportWarnings([]);
     try {
       const body = new FormData();
       for (const file of bundleFiles) {
@@ -184,6 +186,7 @@ export default function App() {
       setImportNote(
         `Stored ${result.stays_upserted} stays (${result.in_house} still in hospital, ${result.discharged} discharged). ${result.ranked.scored} new discharges added to the list.`
       );
+      setImportWarnings(result.mapping?.warnings ?? []);
       if (result.mapping?.files) {
         setMappingNote(
           Object.entries(result.mapping.files)
@@ -296,6 +299,18 @@ export default function App() {
       <HonestyBanner story={story} />
 
       {error ? <div className="error">{error}</div> : null}
+
+      {/* A finished import switches to the review list, so the warnings must show there too. */}
+      {importWarnings.length > 0 && (tab === "import" || (tab === "queue" && source === "hospital")) ? (
+        <section className="importer" role="status">
+          <h2>Check these before relying on the ranking</h2>
+          <ul>
+            {importWarnings.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       {tab === "import" ? (
         <section className="importer">

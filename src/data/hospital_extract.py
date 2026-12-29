@@ -7,11 +7,18 @@ a stay's discharged column is filled in.
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from src.data.hospital_adapt import load_mapped_tables, normalize_name
+from src.data.hospital_normalize import (
+    DateOrder,
+    detect_date_order,
+    parse_time,
+    prepare_for_scoring,
+    read_lab,
+)
 from src.domain.models import PatientCase, PatientEvent
 
 HOSPITAL_SOURCE = "hospital"
@@ -21,13 +28,6 @@ STAY_COLUMNS = ("encounter_id", "age", "sex", "admitted", "discharged")
 LAB_COLUMNS = ("encounter_id", "time", "name", "value", "units")
 MED_COLUMNS = ("encounter_id", "time", "name")
 TRANSFER_COLUMNS = ("encounter_id", "time", "to_unit")
-
-
-def _parse_time(value: str) -> Optional[str]:
-    text = str(value).strip()
-    if not text:
-        return None
-    return datetime.fromisoformat(text.replace("Z", "")).isoformat()
 
 
 def _event_id(event_type: str, timestamp: str, value: str, details: str) -> str:
@@ -55,17 +55,70 @@ def _age(value: str) -> int:
         return 0
 
 
+class _ImportNotes:
+    """Counts what an import could not use, so nothing is dropped silently."""
+
+    def __init__(self) -> None:
+        self._counts: Counter[str] = Counter()
+
+    def add(self, message: str) -> None:
+        self._counts[message] += 1
+
+    def as_list(self) -> List[str]:
+        return [f"{message} ({count})" for message, count in self._counts.items()]
+
+
+def _row_time(value: str, order: DateOrder, problem: str, notes: _ImportNotes) -> Optional[str]:
+    """Parse one time, noting `problem` if it is blank or unreadable."""
+    try:
+        when = parse_time(value, order)
+    except ValueError:
+        when = None
+    if when is None:
+        notes.add(problem)
+    return when
+
+
+def _note_lab(name: str, details: str, notes: _ImportNotes) -> None:
+    reading = read_lab(name, details)
+    if reading.status == "no_rule":
+        notes.add(f"Lab stored but not scored, no rule for it: {name}")
+    elif reading.status == "unknown_unit":
+        notes.add(f"{reading.name} result not scored, unit not recognized: {reading.unit}")
+    elif reading.status == "unreadable":
+        notes.add(f"{reading.name} result not scored, value is not a number")
+    elif reading.status == "no_unit":
+        notes.add(f"{reading.name} result had no unit, read as {reading.unit}")
+
+
 def load_extract_dir(directory: Path) -> Tuple[List[PatientCase], Dict[str, object]]:
-    """Build cases from a folder of tables. Filenames and headers may vary."""
+    """Build cases from a folder of tables. Filenames and headers may vary.
+
+    Rows that cannot be used are skipped and listed under `warnings` in the report.
+    """
     tables, report = load_mapped_tables(Path(directory))
     stays, labs, meds, transfers = tables["stays"], tables["labs"], tables["meds"], tables["transfers"]
 
+    notes = _ImportNotes()
+    order = detect_date_order(
+        value
+        for column in (stays.admitted, stays.discharged, labs.time, meds.time, transfers.time)
+        for value in column
+    )
+
     cases: Dict[str, PatientCase] = {}
     for row in stays.itertuples(index=False):
-        admitted = _parse_time(row.admitted)
+        admitted = _row_time(row.admitted, order, "Stay skipped, no readable admission time", notes)
         if admitted is None:
-            raise ValueError(f"Stay {row.encounter_id} is missing admitted time.")
-        discharged = _parse_time(row.discharged)
+            continue
+        discharged = None
+        if str(row.discharged).strip():
+            discharged = _row_time(
+                row.discharged,
+                order,
+                "Stay kept as still in hospital, discharge time not readable",
+                notes,
+            )
         case = PatientCase(
             patient_id=str(row.encounter_id).strip(),
             age=_age(row.age),
@@ -77,42 +130,47 @@ def load_extract_dir(directory: Path) -> Tuple[List[PatientCase], Dict[str, obje
             discharged_at=discharged,
         )
         cases[case.patient_id] = case
+    if not cases:
+        raise ValueError("No stay has a readable admission time, so nothing was imported.")
+
+    def usable(row, kind: str) -> Tuple[Optional[PatientCase], Optional[str]]:
+        case = cases.get(str(row.encounter_id).strip())
+        if case is None:
+            notes.add(f"{kind} row skipped, its stay is not in the stays file")
+            return None, None
+        return case, _row_time(row.time, order, f"{kind} row skipped, no readable time", notes)
 
     for row in labs.itertuples(index=False):
-        encounter_id = str(row.encounter_id).strip()
-        if encounter_id not in cases:
+        case, when = usable(row, "Lab")
+        if case is None or when is None:
             continue
-        when = _parse_time(row.time)
-        if when is None:
-            continue
-        units = str(row.units).strip()
-        value = str(row.value).strip()
-        details = f"{value} {units}".strip()
-        cases[encounter_id].events.append(
-            _event("lab", when, normalize_name(row.name), details)
-        )
+        details = f"{str(row.value).strip()} {str(row.units).strip()}".strip()
+        name = normalize_name(row.name)
+        _note_lab(name, details, notes)
+        case.events.append(_event("lab", when, name, details))
 
     for row in meds.itertuples(index=False):
-        encounter_id = str(row.encounter_id).strip()
-        if encounter_id not in cases:
-            continue
-        when = _parse_time(row.time)
-        if when is None:
-            continue
-        cases[encounter_id].events.append(
-            _event("medication", when, normalize_name(row.name), "")
-        )
+        case, when = usable(row, "Medication")
+        if case is not None and when is not None:
+            case.events.append(_event("medication", when, normalize_name(row.name), ""))
 
     for row in transfers.itertuples(index=False):
-        encounter_id = str(row.encounter_id).strip()
-        if encounter_id not in cases:
-            continue
-        when = _parse_time(row.time)
-        if when is None:
-            continue
-        cases[encounter_id].events.append(_event("transfer", when, str(row.to_unit).strip(), ""))
+        case, when = usable(row, "Transfer")
+        if case is not None and when is not None:
+            case.events.append(_event("transfer", when, str(row.to_unit).strip(), ""))
 
+    warnings = notes.as_list()
+    if order.ambiguous:
+        warnings.insert(0, "Dates like 3/4/2026 were read as month/day/year")
+    report["warnings"] = warnings
     return list(cases.values()), report
+
+
+def read_hospital_cases(engine=None) -> List[PatientCase]:
+    """Stored hospital stays, ready for the watcher. Use this rather than read_cases."""
+    from src.data.sql_store import read_cases
+
+    return [prepare_for_scoring(case) for case in read_cases(HOSPITAL_SOURCE, engine=engine)]
 
 
 def ingest_extract(
@@ -144,7 +202,6 @@ def rank_discharged(engine=None, model_type: str = "logistic") -> Dict[str, obje
         CaseScore,
         FeatureContribution,
         discharged_unscored_ids,
-        read_cases,
         write_scores,
     )
     from src.service import trained_model
@@ -154,7 +211,7 @@ def rank_discharged(engine=None, model_type: str = "logistic") -> Dict[str, obje
     if not pending_ids:
         return {"scored": 0, "case_ids": []}
 
-    hospital_cases = [case for case in read_cases(source, engine=engine) if case.patient_id in pending_ids]
+    hospital_cases = [case for case in read_hospital_cases(engine) if case.patient_id in pending_ids]
     model = trained_model("hospital", model_type)
 
     scores = []

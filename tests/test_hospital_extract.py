@@ -229,3 +229,38 @@ def test_pipeline_ranks_only_after_discharge():
     assert "88422" not in ranked_again["case_ids"]
 
     engine.dispose()
+
+
+@NEEDS_SQL
+def test_split_uploads_are_interpreted_together_and_repeats_add_nothing(tmp_path):
+    from src.data.hospital_extract import read_hospital_cases
+    from src.engine.watcher import StructuredDataWatcher
+
+    def extract(name: str, labs: str, transfers: str) -> Path:
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "stays.csv").write_text(
+            "encounter_id,age,sex,admitted,discharged\n7001,60,F,9/14/2026 8:00 AM,9/18/2026 8:00 AM\n"
+        )
+        (folder / "labs.csv").write_text(f"encounter_id,time,name,value,units\n{labs}")
+        (folder / "meds.csv").write_text("encounter_id,time,name\n")
+        (folder / "transfers.csv").write_text(f"encounter_id,time,to_unit\n{transfers}")
+        return folder
+
+    engine = build_engine()
+    ensure_core_schema(engine)
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM core.cases WHERE source = :s"), {"s": HOSPITAL_SOURCE})
+    first = extract("first", "7001,9/14/2026 9:00 AM,Creatinine,80,umol/L\n", "7001,9/14/2026 8:00 AM,ED\n")
+    second = extract("second", "", "7001,9/15/2026 8:00 AM,MICU\n")
+    ingest_extract(first, engine=engine)
+    ingest_extract(second, engine=engine)
+    assert ingest_extract(first, engine=engine)["events_appended"] == 0
+
+    stored = read_cases(HOSPITAL_SOURCE, engine=engine)[0]
+    assert any(event.details == "80 umol/L" for event in stored.events)
+    prepared = read_hospital_cases(engine)[0]
+    features = StructuredDataWatcher(anchor="admission").extract_features(prepared)
+    assert features["unplanned_icu_transfer"] == 0.0
+    assert features["critical_post_treatment_lab"] == 0.0
+    engine.dispose()

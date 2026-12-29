@@ -24,6 +24,29 @@ Leave `discharged` empty while the patient is still in house.
 
 **transfers.csv** — `encounter_id,time,to_unit`
 
+## What gets interpreted
+
+Rows are stored as sent, then interpreted each time they are read for scoring
+(`src/data/hospital_normalize.py`).
+
+- **Dates:** ISO, `9/1/2026 8:00 AM`, `01-SEP-2026 08:00` and `202609010800` all work.
+  Day-first or month-first is worked out from the whole upload. If every date could be
+  either, month-first is used and the import says so. An upload that mixes both is
+  rejected.
+- **Lab names:** common variants such as `Potassium Serum`, `HGB` and `ALT (SGPT)` map
+  to the scored lab. Different tests such as `Hemoglobin A1c` or urine creatinine do not.
+- **Units:** results are converted to the unit the rule uses, and the original stays
+  visible. A result in an unknown unit is stored but not scored. A result with no unit
+  is read in the default unit, and the import says so.
+- **ICU moves:** extracts do not say whether a move was planned, so it is inferred. From
+  a ward, or from step-down up to an ICU, counts as unplanned. From the ED, OR or
+  recovery, or between units of the same level, does not. An ICU as the first unit
+  within 6 hours of admission is a direct admission. This is a proxy, not a fact from
+  the chart.
+
+Anything skipped or assumed is listed after the import, under `mapping.warnings` in the
+API. Uploaded files are deleted from the server once the import finishes or fails.
+
 ## How a night works
 
 1. Drop the latest four files in a folder (new rows are enough; repeats are ignored).
