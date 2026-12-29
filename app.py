@@ -1,15 +1,13 @@
 import logging
-import tempfile
 from collections import Counter
-from pathlib import Path
 from typing import Dict, List, Optional
 
 import pandas as pd
 import streamlit as st
 
 from src.data.generator import generate_dataset
-from src.data.hospital_adapt import write_bundle
-from src.data.hospital_extract import HOSPITAL_SOURCE, ingest_and_rank
+from src.data.hospital_adapt import unpacked_upload
+from src.data.hospital_extract import HOSPITAL_SOURCE, ingest_and_rank, read_hospital_cases
 from src.data.mimic import MIMIC_ROOT_DEFAULT, load_mimic_cases, mimic_available
 from src.data.prevalence import OIG_PREVENTABLE_HARM_RATE, downsample_to_prevalence
 from src.data.safetyhops import hops_available, load_safetyhops_cases
@@ -76,7 +74,7 @@ def load_cases(
         return cases, StructuredDataWatcher(anchor="admission"), None
 
     if source == HOSPITAL:
-        cases = [case for case in read_cases(HOSPITAL_SOURCE) if case.discharged_at]
+        cases = [case for case in read_hospital_cases() if case.discharged_at]
         return cases, StructuredDataWatcher(anchor="admission"), None
 
     if source == SAFETYHOPS:
@@ -717,11 +715,9 @@ def sidebar():
                 else:
                     try:
                         with st.spinner("Importing into SafetyNet SQL and ranking new discharges. This can take a minute."):
-                            folder = Path(tempfile.mkdtemp(prefix="safetynet_extract_"))
-                            unpacked = write_bundle(
-                                folder, [(item.name, item.getvalue()) for item in bundle]
-                            )
-                            result = ingest_and_rank(unpacked)
+                            payload = [(item.name, item.getvalue()) for item in bundle]
+                            with unpacked_upload(payload) as unpacked:
+                                result = ingest_and_rank(unpacked)
                         st.session_state["hospital_ingest"] = result
                         st.session_state["hospital_ingest_error"] = None
                         st.cache_resource.clear()
@@ -740,6 +736,11 @@ def sidebar():
                 )
                 if last.get("mapping"):
                     st.caption("Mapped files: " + str(last["mapping"].get("files", {})))
+                    if last["mapping"].get("warnings"):
+                        st.warning(
+                            "Check these before relying on the ranking:\n\n"
+                            + "\n".join(f"- {item}" for item in last["mapping"]["warnings"])
+                        )
         elif source == SAFETYHOPS:
             st.caption(
                 "Synthetic encounters in SQL Server database `SafetyHops`: labs, meds, "

@@ -1,4 +1,3 @@
-import tempfile
 from pathlib import Path
 from typing import List, Optional
 
@@ -6,7 +5,7 @@ from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from src.data.hospital_adapt import write_bundle
+from src.data.hospital_adapt import unpacked_upload
 from src.data.hospital_extract import ingest_and_rank, ingest_extract
 from src.data.sql_store import DECISIONS
 from src.data.sql_store import available as sql_available
@@ -131,19 +130,13 @@ async def hospital_upload(
         raise HTTPException(status_code=400, detail="SafetyNet SQL is not reachable.")
     if not files:
         raise HTTPException(status_code=400, detail="Upload a folder of CSVs or one zip.")
-    folder = Path(tempfile.mkdtemp(prefix="safetynet_extract_"))
-    try:
-        payload = [(item.filename or "upload.csv", await item.read()) for item in files]
-        unpacked = write_bundle(folder, payload)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    payload = [(item.filename or "upload.csv", await item.read()) for item in files]
     load_bundle.cache_clear()
     trained_model.cache_clear()
     try:
-        if rank:
-            return ingest_and_rank(unpacked, model_type=model_type)
-        return ingest_extract(unpacked)
-    except HTTPException:
-        raise
+        with unpacked_upload(payload) as unpacked:
+            if rank:
+                return ingest_and_rank(unpacked, model_type=model_type)
+            return ingest_extract(unpacked)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

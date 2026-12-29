@@ -6,11 +6,17 @@ kinds of tables: stays, labs, meds, transfers.
 
 from __future__ import annotations
 
+import logging
+import shutil
+import tempfile
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 ROLES = ("stays", "labs", "meds", "transfers")
 
@@ -224,3 +230,19 @@ def write_bundle(folder: Path, files: Iterable[Tuple[str, bytes]]) -> Path:
     if len(zips) == 1 and written == 1:
         return unpack_zip(zips[0], folder / "_unzipped")
     return folder
+
+
+@contextmanager
+def unpacked_upload(files: Iterable[Tuple[str, bytes]]) -> Iterator[Path]:
+    """Yield a folder holding the uploaded CSVs, and delete it afterwards.
+
+    These files are patient data, so they must not outlive the import, even a failed one.
+    """
+    folder = Path(tempfile.mkdtemp(prefix="safetynet_extract_"))
+    try:
+        yield write_bundle(folder, files)
+    finally:
+        try:
+            shutil.rmtree(folder)
+        except OSError:
+            logger.exception("Could not delete uploaded patient files in %s", folder)

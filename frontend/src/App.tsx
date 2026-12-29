@@ -119,6 +119,7 @@ export default function App() {
   const [importing, setImporting] = useState(false);
   const [importNote, setImportNote] = useState("");
   const [mappingNote, setMappingNote] = useState("");
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
   const [tab, setTab] = useState<MainTab>("queue");
   const [story, setStory] = useState<HonestyStory | null>(null);
 
@@ -164,6 +165,7 @@ export default function App() {
     setError("");
     setImportNote("");
     setMappingNote("");
+    setImportWarnings([]);
     try {
       const body = new FormData();
       for (const file of bundleFiles) {
@@ -184,6 +186,7 @@ export default function App() {
       setImportNote(
         `Stored ${result.stays_upserted} stays (${result.in_house} still in hospital, ${result.discharged} discharged). ${result.ranked.scored} new discharges added to the list.`
       );
+      setImportWarnings(result.mapping?.warnings ?? []);
       if (result.mapping?.files) {
         setMappingNote(
           Object.entries(result.mapping.files)
@@ -336,6 +339,16 @@ export default function App() {
           ) : null}
           {importNote ? <p className="import-note">{importNote}</p> : null}
           {mappingNote ? <p>{mappingNote}</p> : null}
+          {importWarnings.length > 0 ? (
+            <div role="status">
+              <p>Check these before relying on the ranking:</p>
+              <ul>
+                {importWarnings.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </section>
       ) : null}
 
