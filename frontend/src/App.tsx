@@ -300,6 +300,18 @@ export default function App() {
 
       {error ? <div className="error">{error}</div> : null}
 
+      {/* A finished import switches to the review list, so the warnings must show there too. */}
+      {importWarnings.length > 0 && (tab === "import" || (tab === "queue" && source === "hospital")) ? (
+        <section className="importer" role="status">
+          <h2>Check these before relying on the ranking</h2>
+          <ul>
+            {importWarnings.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
       {tab === "import" ? (
         <section className="importer">
           <div>
@@ -339,16 +351,6 @@ export default function App() {
           ) : null}
           {importNote ? <p className="import-note">{importNote}</p> : null}
           {mappingNote ? <p>{mappingNote}</p> : null}
-          {importWarnings.length > 0 ? (
-            <div role="status">
-              <p>Check these before relying on the ranking:</p>
-              <ul>
-                {importWarnings.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
         </section>
       ) : null}
 
