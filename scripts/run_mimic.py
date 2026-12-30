@@ -5,12 +5,22 @@ a trigger that cannot fire is more important to know about than one that does.
 """
 
 from collections import Counter
+from typing import List, Sequence
 
 import numpy as np
+from sklearn.metrics import average_precision_score, roc_auc_score
 
 from src.data.mimic import MIMIC_ROOT_DEFAULT, load_mimic_cases, mimic_available
 from src.engine.model import HarmScoringModel
+from src.engine.patient_eval import UnseenPatientScores, score_unseen_patients
 from src.engine.watcher import FEATURE_DESCRIPTIONS, StructuredDataWatcher
+
+# Results on 100 patients move with how they are dealt into folds.
+REPEATS = 20
+
+
+def _spread(values: Sequence[float]) -> str:
+    return f"{np.mean(values):.3f} +/- {np.std(values):.3f}"
 
 
 def main() -> None:
@@ -49,36 +59,54 @@ def main() -> None:
     for lift, rate, n, name in sorted(rows, reverse=True):
         print(f"  {name:36s} n={n:4d}  harm rate {rate:5.1%}  lift {lift:4.2f}x  (base {base:.1%})")
 
+    # One person can have several admissions, so evaluation is split by person.
+    patients = [case.patient_id.split("-")[0] for case in cases]
+    labels = np.array([case.is_harm_event for case in cases])
+
     print("\n--- structured-only model trained on the ICD proxy label ---")
+    print(
+        f"Every admission is scored by a model that never saw that patient "
+        f"({len(set(patients))} patients, 5 folds)."
+    )
+    print(f"Figures are mean +/- sd over {REPEATS} random fold assignments.")
+    logistic_runs: List[UnseenPatientScores] = []
     for model_type in ("logistic", "tree"):
         model = HarmScoringModel([watcher], model_type=model_type, threshold=0.4, random_state=3)
-        report = model.train(cases)
-        print(f"\n{report.summary()}")
-        print(f"  cross-validated ROC AUC {report.cv_roc_auc_mean:.3f} +/- {report.cv_roc_auc_std:.3f}")
-        print(f"  confusion (tn, fp, fn, tp) = {report.confusion}   n_train={report.n_train} n_test={report.n_test}")
+        runs = [score_unseen_patients(model, cases, patients, seed=seed) for seed in range(REPEATS)]
+        flagged = [run.scores >= model.threshold for run in runs]
+        print(f"\n{model_type}")
+        print(f"  ROC AUC   {_spread([roc_auc_score(labels, run.scores) for run in runs])}")
+        pr_auc = _spread([average_precision_score(labels, run.scores) for run in runs])
+        print(f"  PR AUC    {pr_auc}   (chance = {base:.3f})")
+        print(f"  at threshold {model.threshold:.2f}:")
+        print(f"    recall     {_spread([labels[f].sum() / labels.sum() for f in flagged])}")
+        print(f"    precision  {_spread([labels[f].mean() for f in flagged])}")
         if model_type == "logistic":
-            print("  learned weights:")
+            logistic_runs = runs
+            model.train(cases)
+            print("  learned weights (one fit, for reading the model, not for judging it):")
             for row in model.feature_table():
                 print(f"    {row['feature']:36s} {row['log_odds_weight']:+.3f}")
 
-    print("\n--- top of the review queue (logistic) ---")
-    model = HarmScoringModel([watcher], model_type="logistic", threshold=0.4, random_state=3)
-    model.train(cases)
-    scored = sorted(cases, key=model.predict_score, reverse=True)
-    for case in scored[:5]:
-        print(f"\n  {case.patient_id}  score {model.predict_score(case):.2f}  coded complication={case.is_harm_event}")
-        for contribution in model.get_evidence(case)[:4]:
+    print("\n--- top of the review queue (logistic, first fold assignment) ---")
+    first = logistic_runs[0]
+    for index in np.argsort(-first.scores, kind="stable")[:5]:
+        case = cases[index]
+        print(f"\n  {case.patient_id}  score {first.scores[index]:.2f}  coded complication={case.is_harm_event}")
+        for contribution in first.models[index].get_evidence(case)[:4]:
             print(f"      {contribution.feature:34s} {contribution.contribution:+.2f}")
         for note in watcher.explain(case)[:4]:
             print(f"      trigger: {note}")
 
-    print("\n--- precision at review capacity ---")
-    scores = np.array([model.predict_score(c) for c in cases])
-    labels = np.array([c.is_harm_event for c in cases])
-    order = np.argsort(-scores)
+    print("\n--- precision at review capacity (logistic, unseen patients) ---")
     for k in (10, 25, 50, 100):
-        top = labels[order[:k]]
-        print(f"  reviewing top {k:3d}: precision {top.mean():5.1%}, catches {top.sum():2d}/{labels.sum()} coded complications")
+        caught = np.array(
+            [labels[np.argsort(-run.scores, kind="stable")[:k]].sum() for run in logistic_runs]
+        )
+        print(
+            f"  reviewing top {k:3d}: precision {caught.mean() / k:5.1%} +/- {caught.std() / k:.1%}, "
+            f"catches {caught.mean():4.1f}/{labels.sum()} coded complications (chance {k * base:.1f})"
+        )
 
 
 if __name__ == "__main__":
